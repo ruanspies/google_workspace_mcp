@@ -12,7 +12,17 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/auth"
 	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/server"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/appscript"
 	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/calendar"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/chat"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/docs"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/drive"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/forms"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/gmail"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/search"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/sheets"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/slides"
+	"github.com/taylorwilsdon/google-workspace-mcp-go/pkg/tools/tasks"
 )
 
 func main() {
@@ -56,8 +66,19 @@ func main() {
 
 	wsServer := server.NewWorkspaceServer(authenticator, *port, baseURI)
 
-	calendar.Register(wsServer.MCPServer, authenticator)
+	// Register tools
 	auth.RegisterTools(wsServer.MCPServer, authenticator)
+	calendar.Register(wsServer.MCPServer, authenticator)
+	gmail.Register(wsServer.MCPServer, authenticator)
+	drive.Register(wsServer.MCPServer, authenticator)
+	docs.Register(wsServer.MCPServer, authenticator)
+	sheets.Register(wsServer.MCPServer, authenticator)
+	chat.Register(wsServer.MCPServer, authenticator)
+	tasks.Register(wsServer.MCPServer, authenticator)
+	slides.Register(wsServer.MCPServer, authenticator)
+	forms.Register(wsServer.MCPServer, authenticator)
+	search.Register(wsServer.MCPServer, authenticator)
+	appscript.Register(wsServer.MCPServer, authenticator)
 
 	if *transport == "streamable-http" || *transport == "sse" {
 		log.Printf("Starting HTTP server on :%d", *port)

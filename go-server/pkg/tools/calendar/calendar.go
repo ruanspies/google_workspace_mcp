@@ -154,6 +154,18 @@ func GetEvents(authenticator *auth.Authenticator) func(context.Context, *mcp.Cal
 		for _, item := range events.Items {
 			start := getEventTime(item)
 			sb.WriteString(fmt.Sprintf("- %q (Start: %s) ID: %s\n", item.Summary, start, item.Id))
+			if args.Detailed {
+				sb.WriteString(fmt.Sprintf("  Description: %s\n", item.Description))
+				sb.WriteString(fmt.Sprintf("  Location: %s\n", item.Location))
+				sb.WriteString(fmt.Sprintf("  Link: %s\n", item.HtmlLink))
+				if len(item.Attendees) > 0 {
+					var attendees []string
+					for _, a := range item.Attendees {
+						attendees = append(attendees, fmt.Sprintf("%s (%s)", a.Email, a.ResponseStatus))
+					}
+					sb.WriteString(fmt.Sprintf("  Attendees: %s\n", strings.Join(attendees, ", ")))
+				}
+			}
 		}
 
 		result := sb.String()
