@@ -27,6 +27,16 @@ func Register(s *mcp.Server, authenticator *auth.Authenticator) {
 		Name:        "modify_doc_text",
 		Description: "Modifies text in a Google Doc - can insert/replace text.",
 	}, ModifyDocText(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "insert_doc_elements",
+		Description: "Inserts structural elements like tables or page breaks into a Google Doc.",
+	}, InsertDocElements(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "find_and_replace_doc",
+		Description: "Finds and replaces text throughout a Google Doc.",
+	}, FindAndReplaceDoc(authenticator))
 }
 
 func NewToolResultText(text string) *mcp.CallToolResult {
@@ -242,5 +252,102 @@ func ModifyDocText(authenticator *auth.Authenticator) func(context.Context, *mcp
 
 		link := fmt.Sprintf("https://docs.google.com/document/d/%s/edit", args.DocumentID)
 		return NewToolResultText(fmt.Sprintf("Modified document %s. Link: %s", args.DocumentID, link)), struct{}{}, nil
+	}
+}
+
+type InsertDocElementsInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	DocumentID      string `json:"document_id" jsonschema:"ID of the document to update."`
+	ElementType     string `json:"element_type" jsonschema:"Type of element to insert ('page_break')."`
+	Index           int64  `json:"index" jsonschema:"Position to insert element (0-based)."`
+}
+
+func InsertDocElements(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, InsertDocElementsInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args InsertDocElementsInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Google Docs", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		docsSrv, err := docs.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		idx := args.Index
+		if idx == 0 {
+			idx = 1
+		}
+
+		var requests []*docs.Request
+		if args.ElementType == "page_break" {
+			requests = append(requests, &docs.Request{
+				InsertPageBreak: &docs.InsertPageBreakRequest{
+					Location: &docs.Location{Index: idx},
+				},
+			})
+		} else {
+			return nil, struct{}{}, fmt.Errorf("unsupported element type: %s", args.ElementType)
+		}
+
+		_, err = docsSrv.Documents.BatchUpdate(args.DocumentID, &docs.BatchUpdateDocumentRequest{Requests: requests}).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		return NewToolResultText(fmt.Sprintf("Inserted %s at index %d.", args.ElementType, idx)), struct{}{}, nil
+	}
+}
+
+type FindAndReplaceDocInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	DocumentID      string `json:"document_id" jsonschema:"ID of the document to update."`
+	FindText        string `json:"find_text" jsonschema:"Text to search for."`
+	ReplaceText     string `json:"replace_text" jsonschema:"Text to replace with."`
+}
+
+func FindAndReplaceDoc(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, FindAndReplaceDocInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args FindAndReplaceDocInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Google Docs", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		docsSrv, err := docs.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		requests := []*docs.Request{
+			{
+				ReplaceAllText: &docs.ReplaceAllTextRequest{
+					ContainsText: &docs.SubstringMatchCriteria{
+						Text:      args.FindText,
+						MatchCase: true,
+					},
+					ReplaceText: args.ReplaceText,
+				},
+			},
+		}
+
+		resp, err := docsSrv.Documents.BatchUpdate(args.DocumentID, &docs.BatchUpdateDocumentRequest{Requests: requests}).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		count := int64(0)
+		if len(resp.Replies) > 0 && resp.Replies[0].ReplaceAllText != nil {
+			count = resp.Replies[0].ReplaceAllText.OccurrencesChanged
+		}
+
+		return NewToolResultText(fmt.Sprintf("Replaced %d occurrences of '%s' with '%s'.", count, args.FindText, args.ReplaceText)), struct{}{}, nil
 	}
 }

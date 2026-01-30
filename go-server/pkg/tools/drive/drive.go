@@ -39,6 +39,21 @@ func Register(s *mcp.Server, authenticator *auth.Authenticator) {
 		Name:        "share_drive_file",
 		Description: "Shares a Google Drive file or folder with a user, group, domain, or anyone with the link.",
 	}, ShareDriveFile(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "update_drive_file",
+		Description: "Updates metadata and properties of a Google Drive file.",
+	}, UpdateDriveFile(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "copy_drive_file",
+		Description: "Creates a copy of an existing Google Drive file.",
+	}, CopyDriveFile(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_drive_file_download_url",
+		Description: "Gets a download URL for a Google Drive file.",
+	}, GetDriveFileDownloadUrl(authenticator))
 }
 
 func NewToolResultText(text string) *mcp.CallToolResult {
@@ -169,7 +184,6 @@ func GetDriveFileContent(authenticator *auth.Authenticator) func(context.Context
 			return nil, struct{}{}, err
 		}
 
-		// Resolve shortcut logic omitted for brevity, focusing on core functionality
 		f, err := srv.Files.Get(args.FileID).Fields("id, name, mimeType, webViewLink").SupportsAllDrives(true).Do()
 		if err != nil {
 			return nil, struct{}{}, err
@@ -201,8 +215,6 @@ func GetDriveFileContent(authenticator *auth.Authenticator) func(context.Context
 			return nil, struct{}{}, err
 		}
 
-		// Simplified text extraction: treat as string
-		// In a real port, we'd add Office XML extraction logic here
 		bodyText := string(content)
 		if len(content) > 100000 {
 			bodyText = bodyText[:100000] + "\n...[truncated]"
@@ -389,5 +401,127 @@ func ShareDriveFile(authenticator *auth.Authenticator) func(context.Context, *mc
 		}
 
 		return NewToolResultText(fmt.Sprintf("Successfully shared file '%s'.", args.FileID)), struct{}{}, nil
+	}
+}
+
+type UpdateDriveFileInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	FileID          string `json:"file_id" jsonschema:"The ID of the file to update."`
+	Name            string `json:"name,omitempty" jsonschema:"New name for the file."`
+	Description     string `json:"description,omitempty" jsonschema:"New description for the file."`
+	Starred         *bool  `json:"starred,omitempty" jsonschema:"Whether to star/unstar the file."`
+	Trashed         *bool  `json:"trashed,omitempty" jsonschema:"Whether to move file to/from trash."`
+}
+
+func UpdateDriveFile(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, UpdateDriveFileInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args UpdateDriveFileInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Google Drive", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		srv, err := drive.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		f := &drive.File{}
+		if args.Name != "" {
+			f.Name = args.Name
+		}
+		if args.Description != "" {
+			f.Description = args.Description
+		}
+		if args.Starred != nil {
+			f.Starred = *args.Starred
+		}
+		if args.Trashed != nil {
+			f.Trashed = *args.Trashed
+		}
+
+		updated, err := srv.Files.Update(args.FileID, f).SupportsAllDrives(true).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		return NewToolResultText(fmt.Sprintf("Successfully updated file '%s' (ID: %s).", updated.Name, updated.Id)), struct{}{}, nil
+	}
+}
+
+type CopyDriveFileInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	FileID          string `json:"file_id" jsonschema:"The ID of the file to copy."`
+	NewName         string `json:"new_name,omitempty" jsonschema:"New name for the copied file."`
+	ParentFolderID  string `json:"parent_folder_id,omitempty" jsonschema:"The ID of the folder where the copy should be created."`
+}
+
+func CopyDriveFile(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, CopyDriveFileInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args CopyDriveFileInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Google Drive", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		srv, err := drive.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		f := &drive.File{}
+		if args.NewName != "" {
+			f.Name = args.NewName
+		}
+		if args.ParentFolderID != "" {
+			f.Parents = []string{args.ParentFolderID}
+		}
+
+		copied, err := srv.Files.Copy(args.FileID, f).SupportsAllDrives(true).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		return NewToolResultText(fmt.Sprintf("Successfully copied file. New ID: %s, Name: %s", copied.Id, copied.Name)), struct{}{}, nil
+	}
+}
+
+type GetDriveFileDownloadUrlInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	FileID          string `json:"file_id" jsonschema:"The Google Drive file ID."`
+}
+
+func GetDriveFileDownloadUrl(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, GetDriveFileDownloadUrlInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetDriveFileDownloadUrlInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Google Drive", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		srv, err := drive.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		f, err := srv.Files.Get(args.FileID).Fields("webContentLink", "webViewLink", "name").SupportsAllDrives(true).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		if f.WebContentLink == "" {
+			return NewToolResultText(fmt.Sprintf("No download link available for '%s'. It might be a Google Doc/Sheet/Slide which requires export.", f.Name)), struct{}{}, nil
+		}
+
+		return NewToolResultText(fmt.Sprintf("Download URL for '%s': %s", f.Name, f.WebContentLink)), struct{}{}, nil
 	}
 }

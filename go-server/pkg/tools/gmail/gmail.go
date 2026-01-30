@@ -37,6 +37,21 @@ func Register(s *mcp.Server, authenticator *auth.Authenticator) {
 		Name:        "list_gmail_labels",
 		Description: "Lists all labels in the user's Gmail account.",
 	}, ListGmailLabels(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "draft_gmail_message",
+		Description: "Creates a draft email in the user's Gmail account.",
+	}, DraftGmailMessage(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_gmail_thread_content",
+		Description: "Retrieves the complete content of a Gmail conversation thread.",
+	}, GetGmailThreadContent(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "manage_gmail_label",
+		Description: "Manages Gmail labels: create, update, or delete labels.",
+	}, ManageGmailLabel(authenticator))
 }
 
 func NewToolResultText(text string) *mcp.CallToolResult {
@@ -255,6 +270,61 @@ func SendGmailMessage(authenticator *auth.Authenticator) func(context.Context, *
 	}
 }
 
+type DraftGmailMessageInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	To              string `json:"to,omitempty" jsonschema:"Recipient email address."`
+	Subject         string `json:"subject" jsonschema:"Email subject."`
+	Body            string `json:"body" jsonschema:"Email body content."`
+	Cc              string `json:"cc,omitempty" jsonschema:"Optional CC email address."`
+	Bcc             string `json:"bcc,omitempty" jsonschema:"Optional BCC email address."`
+}
+
+func DraftGmailMessage(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, DraftGmailMessageInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args DraftGmailMessageInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Gmail", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		srv, err := gmail.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		msgStr := fmt.Sprintf("From: %s\r\n", args.UserGoogleEmail)
+		if args.To != "" {
+			msgStr += fmt.Sprintf("To: %s\r\n", args.To)
+		}
+		if args.Cc != "" {
+			msgStr += fmt.Sprintf("Cc: %s\r\n", args.Cc)
+		}
+		if args.Bcc != "" {
+			msgStr += fmt.Sprintf("Bcc: %s\r\n", args.Bcc)
+		}
+		msgStr += fmt.Sprintf("Subject: %s\r\n", args.Subject)
+		msgStr += "\r\n" + args.Body
+
+		raw := base64.URLEncoding.EncodeToString([]byte(msgStr))
+
+		draft := &gmail.Draft{
+			Message: &gmail.Message{
+				Raw: raw,
+			},
+		}
+
+		created, err := srv.Users.Drafts.Create("me", draft).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		return NewToolResultText(fmt.Sprintf("Draft created! Draft ID: %s", created.Id)), struct{}{}, nil
+	}
+}
+
 type ModifyGmailMessageLabelsInput struct {
 	UserGoogleEmail string   `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
 	MessageID       string   `json:"message_id" jsonschema:"The ID of the message to modify."`
@@ -327,6 +397,117 @@ func ListGmailLabels(authenticator *auth.Authenticator) func(context.Context, *m
 
 		for _, label := range resp.Labels {
 			sb.WriteString(fmt.Sprintf("  • %s (ID: %s, Type: %s)\n", label.Name, label.Id, label.Type))
+		}
+
+		return NewToolResultText(sb.String()), struct{}{}, nil
+	}
+}
+
+type ManageGmailLabelInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	Action          string `json:"action" jsonschema:"Action to perform: 'create', 'update', or 'delete'."`
+	Name            string `json:"name,omitempty" jsonschema:"Label name. Required for create."`
+	LabelID         string `json:"label_id,omitempty" jsonschema:"Label ID. Required for update and delete."`
+}
+
+func ManageGmailLabel(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, ManageGmailLabelInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args ManageGmailLabelInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Gmail", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		srv, err := gmail.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		switch args.Action {
+		case "create":
+			if args.Name == "" {
+				return nil, struct{}{}, fmt.Errorf("name is required for create action")
+			}
+			label := &gmail.Label{Name: args.Name}
+			created, err := srv.Users.Labels.Create("me", label).Do()
+			if err != nil {
+				return nil, struct{}{}, err
+			}
+			return NewToolResultText(fmt.Sprintf("Label created: %s (ID: %s)", created.Name, created.Id)), struct{}{}, nil
+
+		case "update":
+			if args.LabelID == "" {
+				return nil, struct{}{}, fmt.Errorf("label_id is required for update action")
+			}
+			label := &gmail.Label{Name: args.Name}
+			updated, err := srv.Users.Labels.Update("me", args.LabelID, label).Do()
+			if err != nil {
+				return nil, struct{}{}, err
+			}
+			return NewToolResultText(fmt.Sprintf("Label updated: %s (ID: %s)", updated.Name, updated.Id)), struct{}{}, nil
+
+		case "delete":
+			if args.LabelID == "" {
+				return nil, struct{}{}, fmt.Errorf("label_id is required for delete action")
+			}
+			err := srv.Users.Labels.Delete("me", args.LabelID).Do()
+			if err != nil {
+				return nil, struct{}{}, err
+			}
+			return NewToolResultText(fmt.Sprintf("Label %s deleted.", args.LabelID)), struct{}{}, nil
+
+		default:
+			return nil, struct{}{}, fmt.Errorf("unknown action: %s", args.Action)
+		}
+	}
+}
+
+type GetGmailThreadContentInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	ThreadID        string `json:"thread_id" jsonschema:"The unique ID of the Gmail thread to retrieve."`
+}
+
+func GetGmailThreadContent(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, GetGmailThreadContentInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetGmailThreadContentInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Gmail", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		srv, err := gmail.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		thread, err := srv.Users.Threads.Get("me", args.ThreadID).Format("full").Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("Thread ID: %s\nMessages: %d\n\n", thread.Id, len(thread.Messages)))
+
+		for i, msg := range thread.Messages {
+			headers := make(map[string]string)
+			for _, h := range msg.Payload.Headers {
+				headers[h.Name] = h.Value
+			}
+
+			sb.WriteString(fmt.Sprintf("=== Message %d ===\n", i+1))
+			sb.WriteString(fmt.Sprintf("From: %s\n", headers["From"]))
+			sb.WriteString(fmt.Sprintf("Date: %s\n", headers["Date"]))
+			sb.WriteString(fmt.Sprintf("Subject: %s\n\n", headers["Subject"]))
+
+			body := extractBody(msg.Payload)
+			sb.WriteString(body)
+			sb.WriteString("\n\n")
 		}
 
 		return NewToolResultText(sb.String()), struct{}{}, nil

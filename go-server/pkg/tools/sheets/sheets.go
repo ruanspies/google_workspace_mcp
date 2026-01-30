@@ -33,6 +33,16 @@ func Register(s *mcp.Server, authenticator *auth.Authenticator) {
 		Name:        "create_spreadsheet",
 		Description: "Creates a new Google Spreadsheet.",
 	}, CreateSpreadsheet(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_spreadsheet_info",
+		Description: "Gets information about a specific spreadsheet including its sheets.",
+	}, GetSpreadsheetInfo(authenticator))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "create_sheet",
+		Description: "Creates a new sheet within an existing spreadsheet.",
+	}, CreateSheet(authenticator))
 }
 
 func NewToolResultText(text string) *mcp.CallToolResult {
@@ -262,5 +272,89 @@ func CreateSpreadsheet(authenticator *auth.Authenticator) func(context.Context, 
 
 		return NewToolResultText(fmt.Sprintf("Successfully created spreadsheet '%s' (ID: %s). URL: %s",
 			created.Properties.Title, created.SpreadsheetId, created.SpreadsheetUrl)), struct{}{}, nil
+	}
+}
+
+type GetSpreadsheetInfoInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	SpreadsheetID   string `json:"spreadsheet_id" jsonschema:"The ID of the spreadsheet."`
+}
+
+func GetSpreadsheetInfo(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, GetSpreadsheetInfoInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetSpreadsheetInfoInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Google Sheets", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		sheetsSrv, err := sheets.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		sp, err := sheetsSrv.Spreadsheets.Get(args.SpreadsheetID).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("Spreadsheet: %q (ID: %s) | Locale: %s\n", sp.Properties.Title, sp.SpreadsheetId, sp.Properties.Locale))
+		sb.WriteString(fmt.Sprintf("Sheets (%d):\n", len(sp.Sheets)))
+
+		for _, sheet := range sp.Sheets {
+			sb.WriteString(fmt.Sprintf("  - %q (ID: %d) | Size: %dx%d\n",
+				sheet.Properties.Title, sheet.Properties.SheetId,
+				sheet.Properties.GridProperties.RowCount, sheet.Properties.GridProperties.ColumnCount))
+		}
+
+		return NewToolResultText(sb.String()), struct{}{}, nil
+	}
+}
+
+type CreateSheetInput struct {
+	UserGoogleEmail string `json:"user_google_email" jsonschema:"The user's Google email address. Required."`
+	SpreadsheetID   string `json:"spreadsheet_id" jsonschema:"The ID of the spreadsheet."`
+	SheetName       string `json:"sheet_name" jsonschema:"The name of the new sheet."`
+}
+
+func CreateSheet(authenticator *auth.Authenticator) func(context.Context, *mcp.CallToolRequest, CreateSheetInput) (*mcp.CallToolResult, struct{}, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args CreateSheetInput) (*mcp.CallToolResult, struct{}, error) {
+		client, err := authenticator.GetClient(ctx, args.UserGoogleEmail)
+		if err != nil {
+			if err.Error() == "authentication required" {
+				msg := authenticator.StartAuthFlow("Google Sheets", args.UserGoogleEmail)
+				return NewToolResultText(msg), struct{}{}, nil
+			}
+			return nil, struct{}{}, err
+		}
+
+		sheetsSrv, err := sheets.NewService(ctx, option.WithHTTPClient(client))
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		reqBody := &sheets.BatchUpdateSpreadsheetRequest{
+			Requests: []*sheets.Request{
+				{
+					AddSheet: &sheets.AddSheetRequest{
+						Properties: &sheets.SheetProperties{
+							Title: args.SheetName,
+						},
+					},
+				},
+			},
+		}
+
+		resp, err := sheetsSrv.Spreadsheets.BatchUpdate(args.SpreadsheetID, reqBody).Do()
+		if err != nil {
+			return nil, struct{}{}, err
+		}
+
+		sheetID := resp.Replies[0].AddSheet.Properties.SheetId
+		return NewToolResultText(fmt.Sprintf("Successfully created sheet '%s' (ID: %d) in spreadsheet %s.", args.SheetName, sheetID, args.SpreadsheetID)), struct{}{}, nil
 	}
 }
